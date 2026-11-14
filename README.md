@@ -1,6 +1,3 @@
-
-<div align="center">
-
 # 📱 RemoteLink 🖥️
 **一个基于 Python + Flask 的局域网手机反控电脑系统**
 
@@ -9,8 +6,6 @@
 [![Android](https://img.shields.io/badge/Android-API%2024%2B-green.svg)](https://developer.android.com/)
 
 告别局域网串流软件的繁琐配置，只需在手机安装 APP，输入电脑 IP或打开浏览器访问链接，即可享受流畅的远程控制体验。
-
-</div>
 
 ---
 
@@ -84,7 +79,6 @@
 `pyinstaller -w -i icon.ico --add-data "icon.ico;." --collect-all pyautogui main.py`
 > 生成的文件位于 `dist/` 目录下。
 </details>
-
 
 ---
 
