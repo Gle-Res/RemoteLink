@@ -15,7 +15,7 @@
 
 | 步骤 | 操作说明 |
 | :--- | :--- |
-| **1. 准备** | 下载 Release 中的 `RemoteLink.zip` 和 `RemoteLink.apk`。 |
+| **1. 准备** | 下载 Release 中的 `RemoteLink.zip` 和 `RemoteLink.ipa 或 RemoteLink.apk`。 |
 | **2. 电脑端** | 解压并双击运行 exe，点击“启动控制”，**记住弹窗显示的 IP 地址**。 |
 | **3. 手机端** | 手机连接**同一 WiFi**，打开 App 输入 IP 地址，即可开始控制！ |
 
