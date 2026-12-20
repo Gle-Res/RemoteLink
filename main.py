@@ -15,6 +15,8 @@ import sys
 import json
 import time
 import hmac
+import subprocess
+import mss
 
 pyautogui.PAUSE = 0
 pyautogui.FAILSAFE = False
@@ -32,7 +34,7 @@ if sys.platform == "win32":
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("mobile.pc.ctrl.2026")
 
 app = Flask(__name__)
-CORS(app)
+CORS(app, supports_credentials=True, allow_headers=["Content-Type", "X-PWD"])
 app.secret_key = "mobile_pc_ctrl_20260723"
 
 server_running = False
@@ -46,6 +48,10 @@ mouse_lock = threading.Lock()
 focus_state = {"editing": False}
 focus_lock = threading.Lock()
 
+_sct = mss.mss()
+_monitor = _sct.monitors[1]
+
+
 # ===================== 窗口图标 =====================
 def get_resource_path(rel_path):
     try:
@@ -54,17 +60,20 @@ def get_resource_path(rel_path):
         base = os.path.dirname(os.path.abspath(__file__))
     return os.path.join(base, rel_path)
 
+
 def set_window_icon(root):
     try:
         root.iconbitmap(get_resource_path("icon.ico"))
     except Exception:
         pass
 
+
 # ===================== 焦点检测 =====================
 EDIT_CLASSNAMES = {
     "Edit", "RichEdit", "RichEdit20A", "RichEdit20W", "RichEdit50W",
     "TEdit", "TMemo", "TComboBox", "TListBox",
 }
+
 
 def get_focus_editing():
     if sys.platform != "win32":
@@ -115,6 +124,7 @@ def get_focus_editing():
     except Exception:
         return False
 
+
 def focus_watcher():
     global focus_state
     last = False
@@ -128,6 +138,7 @@ def focus_watcher():
         except Exception:
             pass
         time.sleep(0.3)
+
 
 # ===================== 登录页 =====================
 HTML_LOGIN = """
@@ -193,7 +204,6 @@ function submitPwd(){
         body:"pwd="+encodeURIComponent(val)
     }).then(r=>r.json()).then(d=>{
         if(d.ok){
-            // 登录后跳回原页面（支持 /screenview 直接访问）
             const next = new URLSearchParams(location.search).get("next") || "/";
             location.href = next;
         }else{
@@ -214,7 +224,7 @@ HTML_MOBILE_CTRL = """
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>远程控制</title>
+<title>RemoteLink</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box;}
 body{background:linear-gradient(160deg,#f2f6fb,#e4ecf5);min-height:100vh;
@@ -222,9 +232,8 @@ body{background:linear-gradient(160deg,#f2f6fb,#e4ecf5);min-height:100vh;
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}
 .container{width:100%;max-width:400px;padding:24px 20px 36px;}
 .header{text-align:center;margin-bottom:32px;}
-.header .icon{font-size:48px;display:block;margin-bottom:8px;}
-.header h1{color:#1f2937;font-size:22px;font-weight:600;letter-spacing:1px;}
-.header .sub{color:#8b95a5;font-size:12px;margin-top:4px;letter-spacing:2px;}
+.header h1{color:#1f2937;font-size:26px;font-weight:700;letter-spacing:1px;}
+.header .sub{color:#8b95a5;font-size:12px;margin-top:6px;letter-spacing:2px;}
 .mode-badge{display:inline-block;background:rgba(0,122,255,0.1);color:#007aff;font-size:11px;
     padding:4px 16px;border-radius:20px;margin-top:8px;letter-spacing:1px;border:1px solid rgba(0,122,255,0.18);}
 .main-btn{display:flex;align-items:center;justify-content:center;width:100%;padding:22px;
@@ -247,8 +256,7 @@ body{background:linear-gradient(160deg,#f2f6fb,#e4ecf5);min-height:100vh;
 <body>
 <div class="container">
     <div class="header">
-        <span class="icon">🖥️</span>
-        <h1>电脑远程控制</h1>
+        <h1>RemoteLink</h1>
         <div class="sub">Windows · 实时屏幕</div>
         <div class="mode-badge">🏠 内网模式</div>
     </div>
@@ -278,7 +286,7 @@ HTML_SCREEN = """
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,user-scalable=no,maximum-scale=1,viewport-fit=cover">
-<title>屏幕实时控制</title>
+<title>RemoteLink</title>
 <style>
 *{margin:0;padding:0;}
 html,body{width:100%;height:100%;background:#eef2f7;overflow:hidden;}
@@ -294,7 +302,7 @@ body{width:100vw;height:100vh;height:100dvh;}
 #cursor svg{width:100%;height:100%;display:block;}
 #bottomBar{position:fixed;left:0;right:0;bottom:0;height:34px;background:rgba(255,255,255,0.94);
     border-top:1px solid rgba(0,0,0,0.06);backdrop-filter:blur(12px);
-    display:flex;align-items:center;justify-content:flex-end;padding:0 6px;gap:2px;
+    display:flex;align-items:center;justify-content:space-between;padding:0 6px;gap:2px;
     z-index:9998;box-shadow:0 -2px 12px rgba(30,50,80,0.08);box-sizing:border-box;}
 .barBtn{width:30px;height:28px;border:none;border-radius:6px;background:transparent;
     color:#007aff;font-size:16px;cursor:pointer;display:flex;align-items:center;justify-content:center;
@@ -320,6 +328,61 @@ body{width:100vw;height:100vh;height:100dvh;}
 .sendBtn:active{transform:scale(0.95);}
 .cancelBtn{background:#eef2f7;color:#6b7686;}
 .btn-group{display:flex;gap:8px;justify-content:center;}
+
+/* 悬浮侧边栏 */
+#deviceSidebar{
+    position:fixed;left:0;top:0;width:260px;height:100%;
+    background:rgba(255,255,255,0.97);backdrop-filter:blur(16px);
+    border-right:1px solid rgba(0,0,0,0.06);
+    box-shadow:4px 0 20px rgba(30,50,80,0.18);
+    transform:translateX(-100%);transition:transform 0.22s ease;
+    z-index:10001;display:flex;flex-direction:column;
+}
+#deviceSidebar.open{transform:translateX(0);}
+.sidebarHeader{
+    height:44px;padding:0 10px;display:flex;align-items:center;justify-content:space-between;
+    border-bottom:1px solid rgba(0,0,0,0.06);font-size:14px;color:#1f2937;font-weight:600;
+}
+.sidebarHeader .addBtn{
+    width:28px;height:28px;border-radius:8px;border:none;background:#007aff;color:#fff;
+    font-size:18px;cursor:pointer;display:flex;align-items:center;justify-content:center;
+}
+.deviceList{flex:1;overflow-y:auto;padding:8px;}
+.deviceItem{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:10px 8px;margin-bottom:6px;border-radius:8px;
+    background:#f6f8fb;border:1px solid #e3e9f1;font-size:13px;color:#1f2937;
+    cursor:pointer;gap:6px;
+}
+.deviceItem.active{background:#e6f0ff;border-color:#007aff;color:#007aff;font-weight:600;}
+.deviceItem .delBtn{
+    width:22px;height:22px;border:none;border-radius:50%;background:transparent;
+    color:#e5484d;font-size:15px;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;
+    flex:0 0 22px;
+}
+.deviceItem .delBtn:hover{background:rgba(229,72,77,0.1);}
+.deviceItem.fixed .delBtn{display:none;}
+#sidebarMask{
+    position:fixed;inset:0;background:rgba(0,0,0,0.06);
+    z-index:10000;display:none;
+}
+#sidebarMask.open{display:block;}
+.modal-mask{
+    position:fixed;inset:0;background:rgba(30,40,60,0.35);
+    z-index:10005;display:none;align-items:center;justify-content:center;
+}
+.modal-mask.open{display:flex;}
+.modal-box{
+    background:#fff;border-radius:14px;padding:18px;width:90%;max-width:360px;
+    box-shadow:0 20px 60px rgba(30,50,80,0.25);
+}
+.modal-box input{
+    width:100%;box-sizing:border-box;padding:12px 14px;border-radius:10px;
+    border:1px solid #dde3ec;background:#f6f8fb;font-size:15px;outline:none;
+    margin:10px 0 14px;
+}
+.modal-box input:focus{border-color:#007aff;background:#fff;}
 </style>
 </head>
 <body>
@@ -334,9 +397,43 @@ body{width:100vw;height:100vh;height:100dvh;}
         </div>
     </div>
 </div>
+
+<div id="sidebarMask"></div>
+<div id="deviceSidebar">
+    <div class="sidebarHeader">
+        <span>设备列表</span>
+        <button class="addBtn" id="addDeviceBtn" title="添加设备">+</button>
+    </div>
+    <div class="deviceList" id="deviceList"></div>
+</div>
+
+<div class="modal-mask" id="addDeviceModal">
+    <div class="modal-box">
+        <div style="font-size:15px;font-weight:600;color:#1f2937;">添加设备</div>
+        <input type="text" id="newDeviceIp" placeholder="输入设备 IP，如 192.168.0.108" autocomplete="off">
+        <div class="btn-group">
+            <button class="modalBtn sendBtn" id="addDeviceConfirm">确定</button>
+            <button class="modalBtn cancelBtn" id="addDeviceCancel">取消</button>
+        </div>
+    </div>
+</div>
+
+<div class="modal-mask" id="devicePwdModal">
+    <div class="modal-box">
+        <div style="font-size:15px;font-weight:600;color:#1f2937;">设备需要密码</div>
+        <input type="password" id="newDevicePwd" placeholder="请输入访问密码" autocomplete="off">
+        <div class="btn-group">
+            <button class="modalBtn sendBtn" id="devicePwdConfirm">确定</button>
+            <button class="modalBtn cancelBtn" id="devicePwdCancel">取消</button>
+        </div>
+    </div>
+</div>
+
 <div id="bottomBar">
+    <button class="barBtn" id="deviceToggleBtn" title="设备列表">☰</button>
     <button class="barBtn" id="kbBtn" onclick="showInputModal(true)" title="键盘">⌨</button>
 </div>
+
 <div id="inputModal">
     <div id="inputBoxWrap">
         <div id="inputRow">
@@ -358,6 +455,199 @@ const kbBtn     = document.getElementById("kbBtn");
 const pcW = %SCREEN_WIDTH%;
 const pcH = %SCREEN_HEIGHT%;
 
+const SELF_HOST = window.location.host;
+let devices = [];
+let currentDevice = SELF_HOST;
+let currentBase = window.location.origin;
+
+function loadDevices(){
+    try{
+        const raw = localStorage.getItem("remotelink_devices");
+        if(raw){
+            const arr = JSON.parse(raw);
+            if(Array.isArray(arr)) devices = arr;
+        }
+    }catch(e){ devices = []; }
+    if(!devices.some(d => d.host === SELF_HOST)){
+        devices.unshift({host: SELF_HOST, fixed: true, pwd: ""});
+    }else{
+        devices.forEach(d => { if(d.host === SELF_HOST) d.fixed = true; });
+    }
+    if(!devices.some(d => d.host === currentDevice)){
+        currentDevice = SELF_HOST;
+    }
+}
+function saveDevices(){
+    localStorage.setItem("remotelink_devices", JSON.stringify(devices));
+}
+function getCurrentPwd(){
+    const d = devices.find(x => x.host === currentDevice);
+    return d && d.pwd ? d.pwd : "";
+}
+function withPwd(url){
+    const p = getCurrentPwd();
+    if(!p) return url;
+    return url + (url.includes("?") ? "&" : "?") + "pwd=" + encodeURIComponent(p);
+}
+function normalizeHost(input){
+    let h = (input || "").trim();
+    if(!h) return "";
+    h = h.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+    if(!h.includes(":")) h += ":5000";
+    return h;
+}
+function renderDeviceList(){
+    const box = document.getElementById("deviceList");
+    box.innerHTML = "";
+    devices.forEach(d => {
+        const item = document.createElement("div");
+        item.className = "deviceItem" + (d.host === currentDevice ? " active" : "");
+        if(d.fixed) item.classList.add("fixed");
+        const name = document.createElement("span");
+        name.textContent = d.host;
+        item.appendChild(name);
+
+        const del = document.createElement("button");
+        del.className = "delBtn";
+        del.textContent = "×";
+        del.title = "删除设备";
+        del.onclick = (e)=>{
+            e.stopPropagation();
+            if(d.fixed) return;
+            if(confirm("确定删除设备 " + d.host + " 吗？")){
+                devices = devices.filter(x => x.host !== d.host);
+                saveDevices();
+                if(currentDevice === d.host){
+                    switchToDevice(SELF_HOST);
+                }else{
+                    renderDeviceList();
+                }
+            }
+        };
+        item.appendChild(del);
+
+        item.onclick = ()=>{
+            if(d.host === currentDevice) return;
+            switchToDevice(d.host);
+        };
+        box.appendChild(item);
+    });
+}
+function switchToDevice(host){
+    currentDevice = host;
+    currentBase = "http://" + host;
+    renderDeviceList();
+    streamImg.src = currentBase + withPwd("/mjpeg_stream") + (withPwd("/mjpeg_stream").includes("?") ? "&" : "?") + "t=" + Date.now();
+    refreshCursor();
+    closeSidebar();
+}
+
+const sidebar = document.getElementById("deviceSidebar");
+const mask = document.getElementById("sidebarMask");
+function openSidebar(){
+    sidebar.classList.add("open");
+    mask.classList.add("open");
+}
+function closeSidebar(){
+    sidebar.classList.remove("open");
+    mask.classList.remove("open");
+}
+document.getElementById("deviceToggleBtn").onclick = (e)=>{
+    e.stopPropagation();
+    if(sidebar.classList.contains("open")) closeSidebar(); else openSidebar();
+};
+mask.onclick = closeSidebar;
+
+function probeDevice(base){
+    return fetch(base + "/focus_state", {cache:"no-store", mode:"cors"})
+        .then(r=>{
+            if(r.status === 401) return "auth";
+            if(r.ok) return "ok";
+            return "fail";
+        })
+        .catch(()=> "fail");
+}
+
+const addModal = document.getElementById("addDeviceModal");
+const pwdModal = document.getElementById("devicePwdModal");
+let pendingHost = "";
+let pendingBase = "";
+
+document.getElementById("addDeviceBtn").onclick = (e)=>{
+    e.stopPropagation();
+    document.getElementById("newDeviceIp").value = "";
+    addModal.classList.add("open");
+    setTimeout(()=>document.getElementById("newDeviceIp").focus(), 50);
+};
+document.getElementById("addDeviceCancel").onclick = ()=>addModal.classList.remove("open");
+document.getElementById("addDeviceConfirm").onclick = async ()=>{
+    const host = normalizeHost(document.getElementById("newDeviceIp").value);
+    if(!host){ alert("请输入设备 IP"); return; }
+    const base = "http://" + host;
+    const btn = document.getElementById("addDeviceConfirm");
+    btn.disabled = true; btn.textContent = "检测中...";
+    const status = await probeDevice(base);
+    btn.disabled = false; btn.textContent = "确定";
+
+    if(status === "fail"){
+        alert("连接失败：IP 错误或设备未启动");
+        return;
+    }
+    pendingHost = host;
+    pendingBase = base;
+    addModal.classList.remove("open");
+
+    if(status === "auth"){
+        document.getElementById("newDevicePwd").value = "";
+        pwdModal.classList.add("open");
+        setTimeout(()=>document.getElementById("newDevicePwd").focus(), 50);
+    }else{
+        const existing = devices.find(d => d.host === host);
+        if(!existing){
+            devices.push({host: host, fixed: false, pwd: ""});
+            saveDevices();
+        }
+        switchToDevice(host);
+    }
+};
+document.getElementById("devicePwdCancel").onclick = ()=>pwdModal.classList.remove("open");
+document.getElementById("devicePwdConfirm").onclick = async ()=>{
+    const pwd = document.getElementById("newDevicePwd").value;
+    if(!pwd.trim()){ alert("请输入密码"); return; }
+    const btn = document.getElementById("devicePwdConfirm");
+    btn.disabled = true; btn.textContent = "验证中...";
+    try{
+        const res = await fetch(pendingBase + "/checkpwd", {
+            method: "POST",
+            headers: {"Content-Type": "application/x-www-form-urlencoded"},
+            body: "pwd=" + encodeURIComponent(pwd),
+            mode: "cors",
+            credentials: "include"
+        });
+        const d = await res.json();
+        if(d.ok){
+            pwdModal.classList.remove("open");
+            const existing = devices.find(x => x.host === pendingHost);
+            if(existing){
+                existing.pwd = pwd;
+            }else{
+                devices.push({host: pendingHost, fixed: false, pwd: pwd});
+            }
+            saveDevices();
+            switchToDevice(pendingHost);
+        }else{
+            alert("密码错误，请重试");
+        }
+    }catch(e){
+        alert("验证失败：设备不可达或跨域受限");
+    }finally{
+        btn.disabled = false; btn.textContent = "确定";
+    }
+};
+
+loadDevices();
+renderDeviceList();
+
 function fitImage(){
     const availW = stage.clientWidth;
     const availH = stage.clientHeight;
@@ -371,20 +661,21 @@ window.addEventListener("orientationchange", ()=>setTimeout(()=>{ fitImage(); re
 
 function post(path, body){
     const data = JSON.stringify(body);
+    const url = currentBase + withPwd(path);
     if(navigator.sendBeacon){
         try{
             const blob = new Blob([data], {type:"application/json"});
-            if(navigator.sendBeacon(path, blob)) return;
+            if(navigator.sendBeacon(url, blob)) return;
         }catch(e){}
     }
-    fetch(path, {method:"POST",headers:{"Content-Type":"application/json"},body:data,keepalive:true}).catch(()=>{});
+    fetch(url, {method:"POST",headers:{"Content-Type":"application/json"},body:data,keepalive:true}).catch(()=>{});
 }
 function toPc(clientX, clientY){
     const rect = imgWrap.getBoundingClientRect();
     return {x:(clientX - rect.left) / rect.width * pcW, y:(clientY - rect.top) / rect.height * pcH};
 }
 function refreshCursor(){
-    fetch("/cursorpos", {cache:"no-store", keepalive:true})
+    fetch(currentBase + withPwd("/cursorpos"), {cache:"no-store", keepalive:true})
         .then(r=>r.json())
         .then(d=>{
             if(d && typeof d.x === "number"){
@@ -394,7 +685,7 @@ function refreshCursor(){
             }
         }).catch(()=>{});
 }
-setInterval(refreshCursor, 50);
+setInterval(refreshCursor, 120);
 refreshCursor();
 
 let longPressTimer = null;
@@ -406,11 +697,17 @@ let wheelAcc = 0, wheelRAF = null;
 let suppressClickUntil = 0;
 let lastTapTime = 0, lastTapX = 0, lastTapY = 0;
 const MOVE_THRESHOLD = 10, DOUBLE_TAP_MS = 300, DOUBLE_TAP_DIST = 30;
-let pendingMove = null, moveRAF = null;
+let pendingMove = null, dragTimer = null;
 function queueDrag(x, y){
     pendingMove = {x, y};
-    if(moveRAF) return;
-    moveRAF = requestAnimationFrame(()=>{ moveRAF = null; if(pendingMove){ post("/mousedrag", pendingMove); pendingMove = null; } });
+    if(dragTimer) return;
+    dragTimer = setTimeout(()=>{
+        dragTimer = null;
+        if(pendingMove){
+            post("/mousedrag", pendingMove);
+            pendingMove = null;
+        }
+    }, 50);
 }
 document.addEventListener("contextmenu", e=>e.preventDefault(), {passive:false});
 streamImg.addEventListener("touchstart", function(e){
@@ -453,7 +750,7 @@ streamImg.addEventListener("touchmove", function(e){
 }, {passive:false});
 streamImg.addEventListener("touchend", function(e){
     clearTimeout(longPressTimer);
-    if(moveRAF){ cancelAnimationFrame(moveRAF); moveRAF = null; }
+    if(dragTimer){ clearTimeout(dragTimer); dragTimer = null; }
     if(pendingMove){ post("/mousedrag", pendingMove); pendingMove = null; }
     if(isLongPress){ isLongPress = false; suppressClickUntil = Date.now() + 120; return; }
     if(isDrag){ isDrag = false; post("/dragend", {}); suppressClickUntil = Date.now() + 120; return; }
@@ -484,7 +781,7 @@ streamImg.addEventListener("click", function(e){
 
 let focusWasEditing = false;
 function pollFocus(){
-    fetch("/focus_state", {cache:"no-store", keepalive:true}).then(r=>r.json()).then(d=>{
+    fetch(currentBase + withPwd("/focus_state"), {cache:"no-store", keepalive:true}).then(r=>r.json()).then(d=>{
         const editing = !!(d && d.editing);
         if(editing && !focusWasEditing) kbBtn.classList.add("hint");
         else if(!editing) kbBtn.classList.remove("hint");
@@ -509,7 +806,7 @@ async function sendTextToPC(){
     let txt = textInput.value;
     if(!txt) return;
     try{
-        const res = await fetch("/sendtext",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:txt}),keepalive:true});
+        const res = await fetch(currentBase + withPwd("/sendtext"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:txt}),keepalive:true});
         if(await res.text() === "ok"){ textInput.value = ""; textInput.focus(); }
         else alert("发送失败，请重试");
     }catch(err){ alert("网络请求失败，检查同一局域网"); }
@@ -519,28 +816,35 @@ async function sendTextToPC(){
 </html>
 """
 
+
 # ===================== 工具函数 =====================
 def get_ip():
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80)); ip = s.getsockname()[0]; s.close()
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
         return ip
     except Exception:
         return "127.0.0.1"
 
+
 def clamp(v, lo, hi):
     return max(lo, min(int(v), hi))
 
+
 def generate_mjpg():
-    target_interval = 1.0 / 40.0
+    target_interval = 1.0 / 25.0
     while server_running:
         t0 = time.time()
         try:
             with screen_lock:
-                shot = pyautogui.screenshot()
+                sct_img = _sct.grab(_monitor)
+                img = Image.frombytes("RGB", sct_img.size, sct_img.rgb)
             buf = io.BytesIO()
-            shot.save(buf, format='JPEG', quality=30)
-            frame = buf.getvalue(); buf.close()
+            img.save(buf, format='JPEG', quality=30)
+            frame = buf.getvalue()
+            buf.close()
             yield (b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + frame + b'\r\n')
         except Exception:
             pass
@@ -548,23 +852,27 @@ def generate_mjpg():
         if elapsed < target_interval:
             time.sleep(target_interval - elapsed)
 
+
 # ===================== 路由 =====================
 def is_authorized():
-    """判断当前 session 是否已通过密码验证"""
     if access_password == "":
         return True
-    return bool(session.get("login"))
+    if session.get("login"):
+        return True
+    pwd = request.args.get("pwd") or request.headers.get("X-PWD") or ""
+    if pwd and hmac.compare_digest(pwd, access_password):
+        return True
+    return False
+
 
 def check_auth_html(next_path="/"):
-    """
-    页面类请求：未授权时返回登录页 HTML（带 next 参数，登录后跳回原页面）
-    """
     global server_running
     if not server_running:
         return "服务已关闭，无法访问"
     if is_authorized():
         return None
     return render_template_string(HTML_LOGIN.replace("{{NEXT}}", next_path))
+
 
 @app.route("/checkpwd", methods=["POST"])
 def check_pwd():
@@ -575,29 +883,33 @@ def check_pwd():
         return jsonify({"ok": True})
     return jsonify({"ok": False})
 
+
 @app.route("/")
 def mobile_panel():
     auth = check_auth_html("/")
-    if auth: return auth
+    if auth:
+        return auth
     return render_template_string(HTML_MOBILE_CTRL)
+
 
 @app.route("/screenview")
 def screen_view():
-    # 直接访问 /screenview 也必须验证密码
     auth = check_auth_html("/screenview")
-    if auth: return auth
+    if auth:
+        return auth
     w, h = pyautogui.size()
     page = HTML_SCREEN.replace("%SCREEN_WIDTH%", str(w)).replace("%SCREEN_HEIGHT%", str(h))
     return page
 
+
 @app.route('/mjpeg_stream')
 def mjpeg_stream():
-    # 图片流：未授权时返回 401，避免浏览器把 HTML 当图片解析
     if not server_running:
         return "服务已停止", 503
     if not is_authorized():
         return "未授权", 401
     return Response(generate_mjpg(), mimetype='multipart/x-mixed-replace; boundary=frame')
+
 
 @app.route("/cursorpos")
 def cursor_pos():
@@ -611,6 +923,7 @@ def cursor_pos():
     except Exception:
         return jsonify({"x": 0, "y": 0})
 
+
 @app.route("/focus_state")
 def focus_state_route():
     if not is_authorized():
@@ -618,10 +931,13 @@ def focus_state_route():
     with focus_lock:
         return jsonify({"editing": bool(focus_state["editing"])})
 
+
 @app.route("/mouseclick", methods=["POST"])
 def mouse_click():
-    if not server_running: return "服务已停止", 503
-    if not is_authorized(): return "未授权", 401
+    if not server_running:
+        return "服务已停止", 503
+    if not is_authorized():
+        return "未授权", 401
     try:
         d = request.get_json(force=True)
         sw, sh = pyautogui.size()
@@ -630,16 +946,21 @@ def mouse_click():
         btn = d.get("button", "left")
         with mouse_lock:
             pyautogui.moveTo(x, y, duration=0)
-            if btn == "left": pyautogui.click(x, y, button="left")
-            elif btn == "right": pyautogui.rightClick(x, y)
+            if btn == "left":
+                pyautogui.click(x, y, button="left")
+            elif btn == "right":
+                pyautogui.rightClick(x, y)
         return "ok"
     except Exception as e:
         return str(e), 500
 
+
 @app.route("/mousedoubleclick", methods=["POST"])
 def mouse_doubleclick():
-    if not server_running: return "服务已停止", 503
-    if not is_authorized(): return "未授权", 401
+    if not server_running:
+        return "服务已停止", 503
+    if not is_authorized():
+        return "未授权", 401
     try:
         d = request.get_json(force=True)
         sw, sh = pyautogui.size()
@@ -651,10 +972,13 @@ def mouse_doubleclick():
     except Exception as e:
         return str(e), 500
 
+
 @app.route("/dragstart", methods=["POST"])
 def drag_start():
-    if not server_running: return "服务已停止", 503
-    if not is_authorized(): return "未授权", 401
+    if not server_running:
+        return "服务已停止", 503
+    if not is_authorized():
+        return "未授权", 401
     try:
         d = request.get_json(force=True)
         sw, sh = pyautogui.size()
@@ -667,10 +991,13 @@ def drag_start():
     except Exception as e:
         return str(e), 500
 
+
 @app.route("/mousedrag", methods=["POST"])
 def mouse_drag():
-    if not server_running: return "服务已停止", 503
-    if not is_authorized(): return "未授权", 401
+    if not server_running:
+        return "服务已停止", 503
+    if not is_authorized():
+        return "未授权", 401
     try:
         d = request.get_json(force=True)
         sw, sh = pyautogui.size()
@@ -681,10 +1008,13 @@ def mouse_drag():
     except Exception as e:
         return str(e), 500
 
+
 @app.route("/dragend", methods=["POST"])
 def drag_end():
-    if not server_running: return "服务已停止", 503
-    if not is_authorized(): return "未授权", 401
+    if not server_running:
+        return "服务已停止", 503
+    if not is_authorized():
+        return "未授权", 401
     try:
         with drag_lock:
             pyautogui.mouseUp(button="left")
@@ -692,10 +1022,13 @@ def drag_end():
     except Exception as e:
         return str(e), 500
 
+
 @app.route("/mousewheel", methods=["POST"])
 def mouse_wheel():
-    if not server_running: return "服务已停止", 503
-    if not is_authorized(): return "未授权", 401
+    if not server_running:
+        return "服务已停止", 503
+    if not is_authorized():
+        return "未授权", 401
     try:
         d = request.get_json(force=True)
         dy = float(d["dy"])
@@ -706,10 +1039,13 @@ def mouse_wheel():
     except Exception as e:
         return str(e), 500
 
+
 @app.route("/keypress", methods=["POST"])
 def key_press():
-    if not server_running: return "服务已停止", 503
-    if not is_authorized(): return "未授权", 401
+    if not server_running:
+        return "服务已停止", 503
+    if not is_authorized():
+        return "未授权", 401
     try:
         d = request.get_json(force=True)
         key = d.get("key", "")
@@ -720,25 +1056,51 @@ def key_press():
     except Exception as e:
         return str(e), 500
 
+
 @app.route("/sendtext", methods=["POST"])
 def send_text():
-    if not server_running: return "服务已停止", 503
-    if not is_authorized(): return "未授权", 401
+    if not server_running:
+        return "服务已停止", 503
+    if not is_authorized():
+        return "未授权", 401
     try:
         data = request.get_json(force=True)
         text = data.get("text", "")
-        if text == "": return "ok"
+        if text == "":
+            return "ok"
         pyperclip.copy(text)
         pyautogui.hotkey("ctrl", "v")
         return "ok"
     except Exception as e:
-        print("文字发送报错：", e); return "fail"
+        print("文字发送报错：", e)
+        return "fail"
+
+
+@app.route("/openosk", methods=["POST"])
+def open_osk():
+    if not server_running:
+        return "服务已停止", 503
+    if not is_authorized():
+        return "未授权", 401
+    try:
+        if sys.platform == "win32":
+            osk_path = r"C:\Windows\System32\osk.exe"
+            if os.path.exists(osk_path):
+                os.startfile(osk_path)
+            else:
+                subprocess.Popen(["osk.exe"])
+            return "ok"
+        return "unsupported", 400
+    except Exception as e:
+        print("打开屏幕键盘失败：", e)
+        return str(e), 500
+
 
 # ===================== Tkinter GUI =====================
 class MainGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("手机远程控制 Windows")
+        self.root.title("RemoteLink")
         self.root.geometry("720x540")
         self.root.resizable(False, False)
         set_window_icon(self.root)
@@ -747,9 +1109,9 @@ class MainGUI:
         main_frame = tk.Frame(root, bg="#f2f6fb")
         main_frame.pack(fill="both", expand=True, padx=30, pady=20)
 
-        title = tk.Label(main_frame, text="🖥️ 手机反控 Windows",
+        title = tk.Label(main_frame, text="RemoteLink",
                          font=("微软雅黑", 22, "bold"), bg="#f2f6fb", fg="#1f2937")
-        title.pack(pady=(0, 6))
+        title.pack(anchor="center", pady=(0, 6))
 
         subtitle = tk.Label(main_frame, text="同一局域网内，手机远程控制电脑",
                             font=("微软雅黑", 11), bg="#f2f6fb", fg="#8b95a5")
@@ -831,7 +1193,8 @@ class MainGUI:
     def start_service(self):
         global server_running, access_password, web_thread, waitress_server, focus_state
         if server_running:
-            messagebox.showinfo("提示", "服务已经在运行中"); return
+            messagebox.showinfo("提示", "服务已经在运行中")
+            return
 
         res = messagebox.askyesno("密码设置", "是否设置访问密码？")
         if res:
@@ -846,7 +1209,8 @@ class MainGUI:
         try:
             waitress_server = waitress.create_server(app, host="0.0.0.0", port=PORT)
         except Exception as e:
-            messagebox.showerror("启动失败", f"端口 {PORT} 可能被占用：\n{e}"); return
+            messagebox.showerror("启动失败", f"端口 {PORT} 可能被占用：\n{e}")
+            return
 
         server_running = True
         focus_state["editing"] = False
@@ -872,6 +1236,7 @@ class MainGUI:
         msg += "  • 双指上下滑动 = 页面滚动\n"
         msg += "  • 画面上的光标 = 电脑鼠标实时位置\n"
         msg += "  • 底部 ⌨ = 文字输入\n"
+        msg += "  • 底部 ☰ = 设备侧边栏\n"
         msg += "\n⚠️ 保持本窗口运行，关闭窗口控制将断开"
         self.update_info(msg)
         self.update_buttons(True)
@@ -879,12 +1244,16 @@ class MainGUI:
     def stop_service(self):
         global server_running, waitress_server, web_thread
         if not server_running:
-            messagebox.showinfo("提示", "服务尚未启动"); return
+            messagebox.showinfo("提示", "服务尚未启动")
+            return
         server_running = False
-        srv = waitress_server; waitress_server = None
+        srv = waitress_server
+        waitress_server = None
         if srv is not None:
-            try: srv.close()
-            except Exception: pass
+            try:
+                srv.close()
+            except Exception:
+                pass
         if web_thread is not None and web_thread.is_alive():
             web_thread.join(timeout=2.0)
         web_thread = None
@@ -895,12 +1264,16 @@ class MainGUI:
         global server_running, waitress_server
         if server_running:
             server_running = False
-            srv = waitress_server; waitress_server = None
+            srv = waitress_server
+            waitress_server = None
             if srv is not None:
-                try: srv.close()
-                except Exception: pass
+                try:
+                    srv.close()
+                except Exception:
+                    pass
             time.sleep(0.2)
         self.root.destroy()
+
 
 if __name__ == "__main__":
     root = tk.Tk()
